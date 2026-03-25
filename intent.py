@@ -105,7 +105,10 @@ async def llm_parse(text: str, history: list[dict]) -> dict:
             messages=context_msgs,
         )
         raw = resp.content[0].text.strip()
-        return json.loads(raw)
+        match = re.search(r'\{.*\}', raw, re.DOTALL)
+        if not match:
+            return {"action": "unknown"}
+        return json.loads(match.group(0))
     except Exception:
         return {"action": "unknown"}
 

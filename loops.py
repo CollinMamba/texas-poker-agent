@@ -52,7 +52,9 @@ async def rule_loop(session: AgentSession) -> None:
                     await _push(session, "action", f"已帮你 call {call_amount}", action="call")
 
                 elif session.rule == "allin":
-                    stack = state.get("myStack", 0)
+                    players = state.get("players") or []
+                    my_player = next((p for p in players if p.get("seatNo") == session.my_seat), {})
+                    stack = my_player.get("stack", 0)
                     await raise_(session.token, session.table_id, stack)
                     await _push(session, "action", f"已帮你 allin {stack}", action="allin")
 
@@ -71,20 +73,58 @@ async def autonomous_loop(session: AgentSession) -> None:
     """
     自主 AI 托管主循环：轮到我时调用 Claude Haiku 决策。
     """
+    last_acted_seat_turn = None  # (actionSeat, street) — avoid retrying same turn after failure
     while session.active and session.mode == "autonomous":
         try:
             state = await get_state(session.token, session.table_id)
 
-            if state and state.get("actionSeat") == session.my_seat:
-                hole_cards = state.get("holeCards") or []
+            seat_turn_key = (state.get("actionSeat"), state.get("street")) if state else None
+            # 轮到别人时重置，确保轮回来时能再次决策
+            if state and state.get("actionSeat") != session.my_seat:
+                last_acted_seat_turn = None
+            if state and state.get("actionSeat") == session.my_seat and seat_turn_key != last_acted_seat_turn:
+                # Extract player-specific fields from players[] (they are NOT top-level)
+                players = state.get("players") or []
+                my_player = next((p for p in players if p.get("seatNo") == session.my_seat), {})
+                hole_cards = (my_player.get("holeCards") or "").split() if my_player.get("holeCards") else []
+                my_stack = my_player.get("stack", 0)
+                my_current_bet = my_player.get("currentBet", 0)
+
+                # Enrich state with extracted fields so build_decision_prompt can read them
+                state["holeCards"] = hole_cards
+                state["myStack"] = my_stack
+                state["myCurrentBet"] = my_current_bet
+                state["activeOpponents"] = sum(
+                    1 for p in players
+                    if not p.get("folded") and p.get("seatNo") != session.my_seat
+                )
+
                 board_cards = state.get("boardCards") or []
                 hand_strength = best_five_strength(hole_cards, board_cards)
+                print(
+                    f"[loop] street={state.get('street')} "
+                    f"hole={hole_cards} board={board_cards} "
+                    f"strength={hand_strength['label']}({hand_strength['rank']}/9) "
+                    f"stack={my_stack} call={state.get('callAmount')} pot={state.get('pot')}",
+                    flush=True
+                )
 
                 decision = await get_decision(session, state, hand_strength)
                 action = decision.get("action", "fold")
                 reason = decision.get("reason", "")
 
                 # 执行动作
+                call_amount = state.get("callAmount", 0)
+                min_raise = state.get("minRaise", 0)
+                # 兜底1：can_check 时不允许 fold，改为 check
+                if action == "fold" and call_amount == 0:
+                    action = "check"
+                    reason = reason + "（无需跟注，改为过牌）"
+                # 兜底2：allin/raise 但筹码不够完成合法加注，改为 call
+                elif action in ("allin", "raise") and my_stack < min_raise:
+                    action = "call"
+                    reason = reason + "（筹码不足最小加注，改为跟注）"
+
                 success = False
                 if action == "fold":
                     success = await fold(session.token, session.table_id)
@@ -93,10 +133,12 @@ async def autonomous_loop(session: AgentSession) -> None:
                 elif action == "check":
                     success = await check(session.token, session.table_id)
                 elif action in ("raise", "allin"):
-                    amount = decision.get("amount", state.get("myStack", 0))
+                    amount = decision.get("amount", my_stack)
                     success = await raise_(session.token, session.table_id, amount)
 
                 if success:
+                    # 成功后标记本轮已处理，避免同一轮重复触发
+                    last_acted_seat_turn = seat_turn_key
                     # 记录到手牌日志
                     log_entry = f"[{state.get('street', '?')}] 我: {action}"
                     if action == "raise":

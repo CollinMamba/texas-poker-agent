@@ -1,4 +1,6 @@
 import json
+import re
+import traceback
 from anthropic import AsyncAnthropic
 from config import DECISION_MODEL
 
@@ -72,6 +74,7 @@ def build_decision_prompt(session, state: dict, hand_strength: dict) -> str:
 async def get_decision(session, state: dict, hand_strength: dict) -> dict:
     """调用 Claude Haiku 获取决策，解析失败时 fallback 到保守操作"""
     prompt = build_decision_prompt(session, state, hand_strength)
+    print(f"\n[decision] ===== PROMPT =====\n{prompt}\n==================", flush=True)
     try:
         resp = await _client.messages.create(
             model=DECISION_MODEL,
@@ -79,15 +82,22 @@ async def get_decision(session, state: dict, hand_strength: dict) -> dict:
             messages=[{"role": "user", "content": prompt}],
         )
         raw = resp.content[0].text.strip()
-        decision = json.loads(raw)
+        print(f"[decision] raw response: {repr(raw)}", flush=True)
+        # Extract first JSON object from response (handles markdown fences and extra text)
+        match = re.search(r'\{.*\}', raw, re.DOTALL)
+        if not match:
+            raise ValueError(f"No JSON object found in response: {repr(raw)}")
+        clean = match.group(0)
+        print(f"[decision] cleaned: {repr(clean)}", flush=True)
+        decision = json.loads(clean)
         # 校验 raise amount
         if decision.get("action") == "raise":
             min_raise = state.get("minRaise", 0)
             decision["amount"] = max(decision.get("amount", min_raise), min_raise)
         return decision
-    except Exception:
-        # LLM 解析失败：保守 fallback
+    except Exception as e:
+        print(f"[decision] ERROR: {e}\n{traceback.format_exc()}", flush=True)
         if state.get("callAmount", 0) == 0:
-            return {"action": "check", "reason": "LLM 解析失败，默认过牌"}
+            return {"action": "check", "reason": f"LLM 解析失败：{e}"}
         else:
-            return {"action": "fold", "reason": "LLM 解析失败，默认弃牌"}
+            return {"action": "fold", "reason": f"LLM 解析失败：{e}"}
