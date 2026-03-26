@@ -120,8 +120,8 @@ async def autonomous_loop(session: AgentSession) -> None:
                 if action == "fold" and call_amount == 0:
                     action = "check"
                     reason = reason + "（无需跟注，改为过牌）"
-                # 兜底2：allin/raise 但筹码不够完成合法加注，改为 call
-                elif action in ("allin", "raise") and my_stack < min_raise:
+                # 兜底2：raise 但筹码不够完成合法加注，改为 call（allin 不受此限制）
+                elif action == "raise" and my_stack < min_raise:
                     action = "call"
                     reason = reason + "（筹码不足最小加注，改为跟注）"
 
