@@ -135,10 +135,17 @@ async def autonomous_loop(session: AgentSession) -> None:
                 elif action in ("raise", "allin"):
                     amount = decision.get("amount", my_stack)
                     success = await raise_(session.token, session.table_id, amount)
+                    if not success:
+                        # 加注被后端拒绝，兜底改为 call，避免死循环
+                        print(f"[loop] raise({amount}) rejected, falling back to call", flush=True)
+                        action = "call"
+                        reason = reason + "（加注失败，改为跟注）"
+                        success = await call(session.token, session.table_id)
+
+                # 无论成功与否都标记本轮已处理，避免同一轮无限重试
+                last_acted_seat_turn = seat_turn_key
 
                 if success:
-                    # 成功后标记本轮已处理，避免同一轮重复触发
-                    last_acted_seat_turn = seat_turn_key
                     # 记录到手牌日志
                     log_entry = f"[{state.get('street', '?')}] 我: {action}"
                     if action == "raise":
@@ -149,6 +156,8 @@ async def autonomous_loop(session: AgentSession) -> None:
 
                     msg = f"已帮你 {action} — {reason}"
                     await _push(session, "action", msg, action=action)
+                else:
+                    print(f"[loop] action={action} failed after fallback", flush=True)
 
         except TokenExpiredError:
             await _push(session, "warning", "Token 已过期，请重新登录。托管已停止。")

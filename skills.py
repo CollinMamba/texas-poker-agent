@@ -75,10 +75,13 @@ async def _post_action(token: str, table_id: str, body: dict) -> bool:
                 if resp.status_code == 409:
                     # 不是我的回合，忽略
                     return False
+                # Log unexpected errors so we can diagnose silent failures
+                print(f"[skills] action failed status={resp.status_code} body={resp.text[:200]}", flush=True)
                 return False
             except TokenExpiredError:
                 raise
-            except Exception:
+            except Exception as e:
+                print(f"[skills] action exception attempt={attempt}: {e}", flush=True)
                 if attempt == 2:
                     return False
     return False
